@@ -114,13 +114,14 @@ function driveDl(u) {
   const m = u.match(/drive\.google\.com\/file\/d\/([\w-]+)/) || u.match(/drive\.google\.com\/.*[?&]id=([\w-]+)/);
   return m ? 'https://drive.google.com/uc?export=download&id=' + m[1] : null;
 }
-function urlButtons(text) {
+// onDl：ダウンロード（か開く）を押した時に呼ぶ（後輩が素材を落としたら自動で「受け取った」にするため）
+function urlButtons(text, onDl) {
   return String(text || '').split('\n').filter(Boolean).map((u, i, all) => {
     const dl = driveDl(u);
     const n = all.length > 1 ? (i + 1) : '';
     return h('div', { cls:'btns' },
-      h('a', { cls:'btn', href:u, target:'_blank', rel:'noopener' }, '開く' + n),
-      dl && h('a', { cls:'btn main', href:dl, target:'_blank', rel:'noopener' }, 'ダウンロード' + n));
+      h('a', { cls:'btn', href:u, target:'_blank', rel:'noopener', onclick: onDl }, '開く' + n),
+      dl && h('a', { cls:'btn main', href:dl, target:'_blank', rel:'noopener', onclick: onDl }, 'ダウンロード' + n));
   });
 }
 
@@ -176,9 +177,14 @@ function renderDetail(r) {
   const card = h('div', { cls:'card' }, h('div', { cls:'title' }, it.title),
     h('div', { cls:'sub' }, it.from + ' ・ ' + it.created));
   const f = (k, v) => v ? h('div', { cls:'field' }, h('div', { cls:'k' }, k), h('div', { cls:'v' }, v)) : null;
-  const fu = (k, v) => v ? h('div', { cls:'field' }, h('div', { cls:'k' }, k), urlButtons(v)) : null;
+  const fu = (k, v, onDl) => v ? h('div', { cls:'field' }, h('div', { cls:'k' }, k), urlButtons(v, onDl)) : null;
+  let received = false;
+  const onGetMaterial = (r.type === 'edit' && !S.me.isOwner) ? () => {
+    if (received || it.status !== '未確認') return; received = true;
+    call('apiUpdate', S.room, it.id, { status: '受け取った' }).then(d => { S.items = d.items; S.replies = d.replies; render(); }).catch(() => { received = false; });
+  } : null;
   const parts = r.type === 'edit'
-    ? [f('納期', it.due && (it.due + '（' + leftText(it.due) + '）')), fu('素材', it.urls), f('注意点', it.note), fu('仕上がり', it.doneUrl)]
+    ? [f('納期', it.due && (it.due + '（' + leftText(it.due) + '）')), fu('素材', it.urls, onGetMaterial), f('注意点', it.note), fu('仕上がり', it.doneUrl)]
     : [f('DMが来た日', it.dmDate), f('案件の内容', it.detail), fu('オリエンシート', it.orientUrl),
        f('字コンテの納期', it.jiconteDue), f('動画の納期', it.videoDue),
        f('デッドライン', it.deadline && (it.deadline + '（' + leftText(it.deadline) + '）')), f('メモ', it.memo)];
@@ -187,10 +193,11 @@ function renderDetail(r) {
 
   // 状態
   const err = h('div', { cls:'err' });
-  // 編集の部屋で、いつきが見ている時は「状態」と「仕上がり」は見るだけ（押すのは後輩）
+  // 編集の部屋の状態は自動（ボタンなし）：後輩が素材をダウンロード→「受け取った」、仕上がりを入れる→「完了」。
+  // いつきが見ている時は、仕上がりを入れる所も出さない。
   const ownerView = r.type === 'edit' && S.me.isOwner;
   const st = h('div', { cls:'card' }, h('div', { cls:'k sub' }, '状態：' + it.status),
-    !ownerView && h('div', { cls:'btns' }, r.statuses.slice(1).map(s =>
+    r.type !== 'edit' && h('div', { cls:'btns' }, r.statuses.slice(1).map(s =>
       h('button', { cls: s === it.status ? 'main' : '', onclick: () => save(() => call('apiUpdate', S.room, it.id, { status: s }), err) }, s))));
   if (r.type === 'edit' && !ownerView) {
     const du = h('textarea', { placeholder:'仕上がったファイルのURL（1行に1つ）', style:'min-height:60px' });
@@ -200,13 +207,13 @@ function renderDetail(r) {
       const cur = (S.items.find(x => x.id === it.id) || it).doneUrl || '';
       const v = (cur.trim() ? cur.trim() + '\n' : '') + url;
       du.value = v;
-      call('apiUpdate', S.room, it.id, { doneUrl: v }).then(d => { S.items = d.items; S.replies = d.replies; }).catch(e => err.textContent = errText(e));
+      call('apiUpdate', S.room, it.id, { doneUrl: v, status: '完了' }).then(d => { S.items = d.items; S.replies = d.replies; }).catch(e => err.textContent = errText(e));
     });
     st.append(h('label', {}, '仕上がりのURL'), up, du,
       h('div', { cls:'btns' }, h('button', { onclick: () => {
         const v = du.value.trim(); const bad = badUrls(v);
         if (bad) { err.textContent = bad; return; }
-        save(() => call('apiUpdate', S.room, it.id, { doneUrl: v }), err);
+        save(() => call('apiUpdate', S.room, it.id, v ? { doneUrl: v, status: '完了' } : { doneUrl: v }), err);
       } }, 'URLを保存')));
   }
   st.append(err);
