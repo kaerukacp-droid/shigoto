@@ -58,9 +58,15 @@
 // データのやり取り先（Googleのスクリプト）。クッキーなしで呼ぶので、Googleのアカウントに左右されない。
 const API_URL = 'https://script.google.com/macros/s/AKfycbzqPE1yyTD0CRVkxwL0I7KFnPFWbXEfnKMbtTsQnJ-d3k2x6qCtciJcQyVLzHH8YLBN/exec';
 // 合言葉：リンクの「#k=」の後ろ（#の後ろはサーバーに送られない）。ついていなければ前に覚えた物を使う。
+// 「&p=1」つきは確認用（いつきが人の画面を見る時）。そのタブだけで使い、ブラウザには覚えさせない。
 const URL_KEY = (location.hash.match(/k=([A-Za-z0-9]{20,100})/) || [])[1] || '';
-const KEY = URL_KEY || localStorage.getItem('key') || '';
-if (URL_KEY) { localStorage.setItem('key', URL_KEY); history.replaceState(null, '', location.pathname); }
+const PREVIEW = /[#&]p=1/.test(location.hash);
+const KEY = URL_KEY || sessionStorage.getItem('key') || localStorage.getItem('key') || '';
+if (URL_KEY) {
+  sessionStorage.setItem('key', URL_KEY);
+  if (!PREVIEW) localStorage.setItem('key', URL_KEY);
+  history.replaceState(null, '', location.pathname);
+}
 const S = { me:null, room:null, items:[], replies:[], view:'list', sel:null, busy:false };
 const app = document.getElementById('app');
 
@@ -131,7 +137,7 @@ function render() {
   if (!S.me) return;
   const r = room();
   // 誰の画面か分かるように名前を出す
-  const who = S.me.isOwner ? '' : '（' + S.me.rooms.map(x => x.name).join('・') + '）';
+  const who = S.me.isOwner ? '' : '（' + S.me.rooms.map(x => x.name).join('・') + (PREVIEW ? 'の画面・確認用' : '') + '）';
   app.append(h('header', {}, h('h1', {}, '仕事の連絡', h('span', { cls:'sub' }, who)),
     h('button', { onclick: () => go('settings') }, '通知の設定')));
   if (S.me.rooms.length > 1 && S.view === 'list') {
@@ -458,6 +464,16 @@ function renderSettings() {
       h('div', { cls:'btns' }, h('button', { onclick: (e) => {
         navigator.clipboard.writeText(location.origin + location.pathname + '#k=' + KEY).then(() => e.target.textContent = 'コピーした');
       } }, 'リンクをコピー'))));
+  // いつきだけ：みんなのリンク。「画面を見る」は確認用で、いつきのブラウザの覚えている人は変わらない
+  if (S.me.links) {
+    const base = location.origin + location.pathname + '#k=';
+    app.append(h('div', { cls:'card' }, h('div', { cls:'title' }, 'みんなのリンク'),
+      h('div', { cls:'sub' }, '「リンクをコピー」は本人に送る用。「画面を見る」は、その人に見えている画面を新しいタブで確かめる用。'),
+      S.me.links.map(x => h('div', { cls:'row', style:'margin-top:10px; align-items:center' }, h('span', {}, x.name),
+        h('div', { cls:'btns', style:'margin-top:0' },
+          h('button', { onclick: (e) => navigator.clipboard.writeText(base + x.k).then(() => e.target.textContent = 'コピーした') }, 'リンクをコピー'),
+          h('a', { cls:'btn', href: base + x.k + '&p=1', target:'_blank', rel:'noopener' }, '画面を見る'))))));
+  }
 }
 
 // ---- 送る・読みこむ ----
