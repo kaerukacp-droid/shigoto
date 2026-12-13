@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>仕事の連絡</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --line:#e4e3de; --text:#1f1f1d; --sub:#6b6a65; --accent:#2f6fde;
+          --red:#c23b3b; --redbg:#fcecec; --yel:#8a5a00; --yelbg:#fdf3dc; --green:#2e7d4f; --greenbg:#e8f4ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif; }
+  .wrap { max-width:640px; margin:0 auto; padding:12px 14px 80px; }
+  header { display:flex; justify-content:space-between; align-items:center; margin:4px 0 10px; }
+  h1 { font-size:19px; margin:0; font-weight:600; }
+  .tabs { display:flex; gap:6px; overflow-x:auto; margin-bottom:12px; }
+  .tab { border:1px solid var(--line); background:var(--card); border-radius:999px; padding:6px 14px; white-space:nowrap; font-size:14px; }
+  .tab.on { background:var(--text); color:#fff; border-color:var(--text); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:10px; }
+  .card.click { cursor:pointer; }
+  .card.red { border-color:#efb5b5; background:var(--redbg); }
+  .card.yel { border-color:#f0d9a2; background:var(--yelbg); }
+  .card.done { opacity:.55; }
+  .row { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+  .title { font-weight:600; font-size:16px; word-break:break-word; }
+  .sub { color:var(--sub); font-size:13px; }
+  .pill { font-size:12px; border-radius:999px; padding:2px 9px; background:#eeede8; color:var(--sub); white-space:nowrap; }
+  .pill.red { background:var(--red); color:#fff; } .pill.yel { background:#f2c14e; color:#3d2a00; } .pill.green { background:var(--greenbg); color:var(--green); }
+  .dates { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
+  .date { background:#f1f0eb; border-radius:8px; padding:4px; text-align:center; font-size:12px; }
+  .date.red { background:var(--red); color:#fff; } .date.yel { background:#f2c14e; color:#3d2a00; }
+  button, .btn { font:inherit; font-size:14px; border:1px solid var(--line); background:var(--card); color:var(--text); border-radius:10px; padding:8px 14px; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn.main, button.main { background:var(--text); color:#fff; border-color:var(--text); }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  label { display:block; font-size:13px; color:var(--sub); margin:12px 0 4px; }
+  input, textarea, select { width:100%; font:inherit; font-size:16px; border:1px solid var(--line); border-radius:10px; padding:9px 11px; background:#fff; color:var(--text); }
+  textarea { min-height:84px; resize:vertical; }
+  .field { margin-top:10px; } .field .k { font-size:12px; color:var(--sub); } .field .v { white-space:pre-wrap; word-break:break-word; }
+  .reply { border-top:1px solid var(--line); padding:8px 0; } .reply .v { white-space:pre-wrap; word-break:break-word; }
+  .err { color:var(--red); font-size:13px; margin-top:6px; min-height:1em; }
+  .empty { text-align:center; color:var(--sub); padding:30px 0; }
+  .back { background:none; border:none; padding:6px 0; color:var(--accent); }
+  .fab { position:fixed; right:16px; bottom:20px; border-radius:999px; padding:12px 20px; box-shadow:0 2px 8px rgba(0,0,0,.15); }
+  code { background:#f1f0eb; padding:2px 6px; border-radius:6px; word-break:break-all; font-size:13px; }
+  .loading { color:var(--sub); text-align:center; padding:40px 0; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><div class="loading">読みこみ中…</div></div>
+<script>
+// データのやり取り先（Googleのスクリプト）。クッキーなしで呼ぶので、Googleのアカウントに左右されない。
+const API_URL = 'https://script.google.com/macros/s/AKfycbzqPE1yyTD0CRVkxwL0I7KFnPFWbXEfnKMbtTsQnJ-d3k2x6qCtciJcQyVLzHH8YLBN/exec';
+// 合言葉：リンクの「#k=」の後ろ（#の後ろはサーバーに送られない）。ついていなければ前に覚えた物を使う。
+const URL_KEY = (location.hash.match(/k=([A-Za-z0-9]{20,100})/) || [])[1] || '';
+const KEY = URL_KEY || localStorage.getItem('key') || '';
+if (URL_KEY) { localStorage.setItem('key', URL_KEY); history.replaceState(null, '', location.pathname); }
+const S = { me:null, room:null, items:[], replies:[], view:'list', sel:null, busy:false };
+const app = document.getElementById('app');
+
+// 文字はすべて textContent で入れる（送られた文字がそのまま画面のしかけとして動かないように）
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(([k, v]) => {
+    if (v == null || v === false) return;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'cls') el.className = v;
+    else el.setAttribute(k, v);
+  });
+  kids.flat().forEach(c => { if (c == null || c === false) return; el.append(c.nodeType ? c : document.createTextNode(String(c))); });
+  return el;
+}
+
+const FN = { apiInit:'init', apiList:'list', apiCreate:'create', apiUpdate:'update', apiReply:'reply' };
+async function call(fn, ...args) {
+  let res;
+  try {
+    const r = await fetch(API_URL, { method:'POST', body: JSON.stringify({ k: KEY, fn: FN[fn], args }), credentials:'omit' });
+    res = await r.json();
+  } catch (e) { throw new Error('つながりませんでした。電波を確かめて、もう一度ためしてください。'); }
+  if (!res.ok) throw new Error(res.error);
+  return res.data;
+}
+function errText(e) { return String((e && e.message) || e).replace(/^(Exception|Error):\s*/, ''); }
+
+function room() { return S.me.rooms.find(r => r.key === S.room); }
+
+// ---- 日付と色 ----
+function daysLeft(d) {
+  if (!d) return null;
+  const t = new Date(); t.setHours(0,0,0,0);
+  return Math.round((new Date(d + 'T00:00:00') - t) / 86400000);
+}
+function level(d) { const n = daysLeft(d); if (n == null) return ''; return n <= 3 ? 'red' : n <= 7 ? 'yel' : ''; }
+function leftText(d) {
+  const n = daysLeft(d); if (n == null) return '';
+  return n < 0 ? (-n) + '日すぎ' : n === 0 ? '今日まで' : 'あと' + n + '日';
+}
+function md(d) { return d ? d.slice(5).replace('-', '/') : '—'; }
+function mainDue(it) { return room().type === 'edit' ? it.due : (it.deadline || it.videoDue || it.jiconteDue); }
+function isDone(it) { return it.status === '完了'; }
+
+// ---- ドライブのURLならダウンロード用に変える ----
+function driveDl(u) {
+  const m = u.match(/drive\.google\.com\/file\/d\/([\w-]+)/) || u.match(/drive\.google\.com\/.*[?&]id=([\w-]+)/);
+  return m ? 'https://drive.google.com/uc?export=download&id=' + m[1] : null;
+}
+function urlButtons(text) {
+  return String(text || '').split('\n').filter(Boolean).map((u, i, all) => {
+    const dl = driveDl(u);
+    const n = all.length > 1 ? (i + 1) : '';
+    return h('div', { cls:'btns' },
+      h('a', { cls:'btn', href:u, target:'_blank', rel:'noopener' }, '開く' + n),
+      dl && h('a', { cls:'btn main', href:dl, target:'_blank', rel:'noopener' }, 'ダウンロード' + n));
+  });
+}
+
+// ---- 画面を描く ----
+function render() {
+  app.replaceChildren();
+  if (!S.me) return;
+  const r = room();
+  app.append(h('header', {}, h('h1', {}, '仕事の連絡'),
+    h('button', { onclick: () => go('settings') }, '通知の設定')));
+  if (S.me.rooms.length > 1 && S.view === 'list') {
+    app.append(h('div', { cls:'tabs' }, S.me.rooms.map(x =>
+      h('button', { cls:'tab' + (x.key === S.room ? ' on' : ''), onclick: () => switchRoom(x.key) }, x.name))));
+  }
+  if (S.view === 'settings') return renderSettings();
+  if (!r) { app.append(h('div', { cls:'empty' }, 'まだ部屋がありません。')); return; }
+  if (S.view === 'new') return renderNew(r);
+  if (S.view === 'detail') return renderDetail(r);
+  renderList(r);
+}
+
+function go(view, sel) { S.view = view; S.sel = sel || null; render(); window.scrollTo(0, 0); }
+
+function canCreate(r) { return r.type === 'ema' || S.me.isOwner; }
+
+function renderList(r) {
+  const items = S.items.slice().sort((a, b) => {
+    if (isDone(a) !== isDone(b)) return isDone(a) ? 1 : -1;
+    const da = mainDue(a) || '9999', db = mainDue(b) || '9999';
+    return da < db ? -1 : da > db ? 1 : (a.created < b.created ? 1 : -1);
+  });
+  if (!items.length) app.append(h('div', { cls:'empty' }, r.type === 'edit' ? 'まだ依頼はありません' : 'まだ案件はありません'));
+  items.forEach(it => {
+    const due = mainDue(it), lv = isDone(it) ? '' : level(due);
+    const nReply = S.replies.filter(x => x.itemId === it.id).length;
+    const card = h('div', { cls:'card click ' + (isDone(it) ? 'done' : lv), onclick: () => go('detail', it.id) },
+      h('div', { cls:'row' }, h('span', { cls:'title' }, it.title),
+        h('span', { cls:'pill ' + (isDone(it) ? 'green' : lv) }, isDone(it) ? '完了' : (leftText(due) || it.status))),
+      r.type === 'edit'
+        ? h('div', { cls:'sub' }, '納期 ' + md(it.due) + ' ・ ' + it.status + (nReply ? ' ・ 返事' + nReply : ''))
+        : [h('div', { cls:'sub' }, 'DM ' + md(it.dmDate) + ' ・ ' + it.status + (nReply ? ' ・ 返事' + nReply : '')),
+           h('div', { cls:'dates' }, [['字コンテ', it.jiconteDue], ['動画', it.videoDue], ['期限', it.deadline]].map(([k, d]) =>
+             h('div', { cls:'date ' + (isDone(it) ? '' : level(d)) }, k, h('br'), md(d))))]);
+    app.append(card);
+  });
+  if (canCreate(r)) app.append(h('button', { cls:'main fab', onclick: () => go('new') }, '＋ 新しく送る'));
+}
+
+function renderDetail(r) {
+  const it = S.items.find(x => x.id === S.sel);
+  app.append(h('button', { cls:'back', onclick: () => go('list') }, '← 一覧へ'));
+  if (!it) { app.append(h('div', { cls:'empty' }, '見つかりませんでした')); return; }
+  const card = h('div', { cls:'card' }, h('div', { cls:'title' }, it.title),
+    h('div', { cls:'sub' }, it.from + ' ・ ' + it.created));
+  const f = (k, v) => v ? h('div', { cls:'field' }, h('div', { cls:'k' }, k), h('div', { cls:'v' }, v)) : null;
+  const fu = (k, v) => v ? h('div', { cls:'field' }, h('div', { cls:'k' }, k), urlButtons(v)) : null;
+  const parts = r.type === 'edit'
+    ? [f('納期', it.due && (it.due + '（' + leftText(it.due) + '）')), fu('素材', it.urls), f('注意点', it.note), fu('仕上がり', it.doneUrl)]
+    : [f('DMが来た日', it.dmDate), f('案件の内容', it.detail), fu('オリエンシート', it.orientUrl),
+       f('字コンテの納期', it.jiconteDue), f('動画の納期', it.videoDue),
+       f('デッドライン', it.deadline && (it.deadline + '（' + leftText(it.deadline) + '）')), f('メモ', it.memo)];
+  parts.filter(Boolean).forEach(p => card.append(p));
+  app.append(card);
+
+  // 状態
+  const err = h('div', { cls:'err' });
+  const st = h('div', { cls:'card' }, h('div', { cls:'k sub' }, '状態：' + it.status),
+    h('div', { cls:'btns' }, r.statuses.slice(1).map(s =>
+      h('button', { cls: s === it.status ? 'main' : '', onclick: () => save(() => call('apiUpdate', S.room, it.id, { status: s }), err) }, s))));
+  if (r.type === 'edit') {
+    const du = h('textarea', { placeholder:'仕上がったファイルのURL（1行に1つ）', style:'min-height:60px' });
+    du.value = it.doneUrl || '';
+    st.append(h('label', {}, '仕上がりのURL'), du,
+      h('div', { cls:'btns' }, h('button', { onclick: () => {
+        const v = du.value.trim(); const bad = badUrls(v);
+        if (bad) { err.textContent = bad; return; }
+        save(() => call('apiUpdate', S.room, it.id, { doneUrl: v }), err);
+      } }, 'URLを保存')));
+  }
+  st.append(err);
+  app.append(st);
+
+  // 返事
+  const rs = S.replies.filter(x => x.itemId === it.id);
+  const box = h('div', { cls:'card' }, h('div', { cls:'k sub' }, '返事'));
+  if (!rs.length) box.append(h('div', { cls:'sub' }, 'まだありません'));
+  rs.forEach(x => box.append(h('div', { cls:'reply' }, h('div', { cls:'sub' }, x.from + ' ・ ' + x.time), h('div', { cls:'v' }, x.text))));
+  const ta = h('textarea', { placeholder:'ひとこと返事' });
+  const err2 = h('div', { cls:'err' });
+  box.append(ta, h('div', { cls:'btns' }, h('button', { cls:'main', onclick: () => {
+    if (!ta.value.trim()) { err2.textContent = '返事を入れてください'; return; }
+    save(() => call('apiReply', S.room, it.id, ta.value), err2);
+  } }, '返事を送る')), err2);
+  app.append(box);
+}
+
+function badUrls(v) {
+  const bad = v.split('\n').map(s => s.trim()).filter(Boolean).find(u => !/^https?:\/\/\S+$/.test(u));
+  return bad ? 'URLの形がおかしいです：' + bad.slice(0, 50) : '';
+}
+
+function renderNew(r) {
+  app.append(h('button', { cls:'back', onclick: () => go('list') }, '← 一覧へ'));
+  const defs = r.type === 'edit'
+    ? [['title','タイトル','text','16本目 本編カット'], ['urls','素材のURL（1行に1つ）','urls',''], ['due','納期','date'], ['note','注意点','area','']]
+    : [['title','案件名','text','化粧品PR'], ['dmDate','DMが来た日','date'], ['detail','案件の内容','area',''], ['orientUrl','オリエンシートのURL','urls',''],
+       ['jiconteDue','字コンテの納期','date'], ['videoDue','動画の納期','date'], ['deadline','デッドライン','date'], ['memo','メモ','area','']];
+  const inputs = {};
+  const card = h('div', { cls:'card' }, h('div', { cls:'title' }, r.type === 'edit' ? r.name + 'に編集を頼む' : '案件を送る'));
+  defs.forEach(([k, label, type, ph]) => {
+    const el = type === 'area' || type === 'urls' ? h('textarea', { placeholder: ph || '', style: type === 'urls' ? 'min-height:60px' : null })
+      : h('input', { type, placeholder: ph || '' });
+    inputs[k] = el;
+    card.append(h('label', {}, label), el);
+  });
+  const err = h('div', { cls:'err' });
+  card.append(h('div', { cls:'btns' }, h('button', { cls:'main', onclick: () => {
+    const data = {}; Object.entries(inputs).forEach(([k, el]) => data[k] = el.value.trim());
+    if (!data.title) { err.textContent = (r.type === 'edit' ? 'タイトル' : '案件名') + 'を入れてください'; return; }
+    const bad = badUrls(data.urls || '') || badUrls(data.orientUrl || '');
+    if (bad) { err.textContent = bad; return; }
+    save(() => call('apiCreate', S.room, data), err, true);
+  } }, '送る')), err);
+  Object.values(inputs).forEach(el => el.addEventListener('input', () => err.textContent = ''));
+  app.append(card);
+}
+
+function renderSettings() {
+  app.append(h('button', { cls:'back', onclick: () => go('list') }, '← 一覧へ'));
+  const t = S.me.topic;
+  app.append(h('div', { cls:'card' }, h('div', { cls:'title' }, '通知の設定（iPhone）'),
+    h('div', { cls:'field' }, h('div', { cls:'v' },
+      '1. App Storeで「ntfy」を入れる\n2. ntfyを開いて右上の「＋」を押す\n3. 下の名前を貼りつけて「Subscribe」を押す\n4. 通知を「許可」する')),
+    h('div', { cls:'field' }, h('div', { cls:'k' }, 'あなた専用の通知の名前（ほかの人に教えない）'), h('code', {}, t)),
+    h('div', { cls:'btns' }, h('button', { onclick: (e) => { navigator.clipboard.writeText(t).then(() => e.target.textContent = 'コピーした'); } }, '名前をコピー'))));
+}
+
+// ---- 送る・読みこむ ----
+async function save(fn, errEl, back) {
+  if (S.busy) return; S.busy = true;
+  errEl.textContent = '送っています…';
+  try {
+    const d = await fn(); S.items = d.items; S.replies = d.replies;
+    if (back) go('list'); else render();
+  } catch (e) { errEl.textContent = errText(e); }
+  S.busy = false;
+}
+
+async function switchRoom(key) {
+  S.room = key; localStorage.setItem('room', key); S.items = []; S.replies = [];
+  render(); await load();
+}
+
+async function load() {
+  try { const d = await call('apiList', S.room); S.items = d.items; S.replies = d.replies; render(); }
+  catch (e) { app.append(h('div', { cls:'err' }, errText(e))); }
+}
+
+(async function start() {
+  try {
+    S.me = await call('apiInit');
+    const saved = localStorage.getItem('room');
+    S.room = (S.me.rooms.find(r => r.key === saved) || S.me.rooms[0] || {}).key;
+    render();
+    if (S.room) await load();
+  } catch (e) {
+    app.replaceChildren(h('div', { cls:'card' }, h('div', { cls:'title' }, '開けませんでした'), h('div', { cls:'err' }, errText(e)),
+      h('div', { cls:'sub' }, 'いつきからもらった専用のリンクから開き直してください。')));
+  }
+})();
+</script>
+</body>
+</html>
