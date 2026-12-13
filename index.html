@@ -44,6 +44,12 @@
   .fab { position:fixed; right:16px; bottom:20px; border-radius:999px; padding:12px 20px; box-shadow:0 2px 8px rgba(0,0,0,.15); }
   code { background:#f1f0eb; padding:2px 6px; border-radius:6px; word-break:break-all; font-size:13px; }
   .loading { color:var(--sub); text-align:center; padding:40px 0; }
+  .drop { border:2px dashed var(--line); border-radius:12px; padding:14px; text-align:center; color:var(--sub); font-size:14px; margin-top:8px; cursor:pointer; }
+  .drop.on { border-color:var(--accent); background:#eef3fd; color:var(--accent); }
+  .bar { height:8px; background:#eeede8; border-radius:99px; overflow:hidden; margin-top:6px; } .bar > div { height:100%; background:var(--accent); width:0; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; padding:16px; z-index:9; }
+  .modal .card { width:100%; max-width:520px; max-height:80vh; overflow:auto; margin:0; }
+  .folder { display:block; width:100%; text-align:left; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -187,7 +193,14 @@ function renderDetail(r) {
   if (r.type === 'edit') {
     const du = h('textarea', { placeholder:'仕上がったファイルのURL（1行に1つ）', style:'min-height:60px' });
     du.value = it.doneUrl || '';
-    st.append(h('label', {}, '仕上がりのURL'), du,
+    // 送り終わったら、仕上がりのURLに足して自動で保存する（相手に通知も飛ぶ）
+    const up = uploadBox('shiage', url => {
+      const cur = (S.items.find(x => x.id === it.id) || it).doneUrl || '';
+      const v = (cur.trim() ? cur.trim() + '\n' : '') + url;
+      du.value = v;
+      call('apiUpdate', S.room, it.id, { doneUrl: v }).then(d => { S.items = d.items; S.replies = d.replies; }).catch(e => err.textContent = errText(e));
+    });
+    st.append(h('label', {}, '仕上がりのURL'), up, du,
       h('div', { cls:'btns' }, h('button', { onclick: () => {
         const v = du.value.trim(); const bad = badUrls(v);
         if (bad) { err.textContent = bad; return; }
@@ -211,6 +224,175 @@ function renderDetail(r) {
   app.append(box);
 }
 
+// ---- ドライブに直接入れる（共有アカウントでGoogleにログインして使う） ----
+// ファイルはGoogleのスクリプトを通らず、この画面から共有アカウントのドライブへ直接入る（容量も共有アカウントの分）。
+// 大きいファイルは64MBずつ送る。途中で切れても、同じファイルを選び直せば続きから送れる。
+const CLIENT_ID = '1053013772479-4d1cch1ohmuhual2nik4iedgmimv1pmn.apps.googleusercontent.com';  // Google Cloud「shigoto」のクライアント（秘密ではない）
+const DRIVE = 'https://www.googleapis.com/drive/v3/files';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id,name';
+const CHUNK = 64 * 1024 * 1024;
+const G = { token:null, exp:0, client:null, uploading:0 };
+window.addEventListener('beforeunload', e => { if (G.uploading) { e.preventDefault(); e.returnValue = ''; } });
+
+function loadGis() {
+  if (window.google && google.accounts) return Promise.resolve();
+  return new Promise((ok, ng) => {
+    const s = document.createElement('script'); s.src = 'https://accounts.google.com/gsi/client';
+    s.onload = ok; s.onerror = () => ng(new Error('Googleのログイン画面を読みこめませんでした。'));
+    document.head.append(s);
+  });
+}
+// ボタンを押した時に呼ぶ（ログイン画面のポップアップが止められないように）
+async function getToken() {
+  if (G.token && Date.now() < G.exp - 5 * 60000) return G.token;
+  await loadGis();
+  return new Promise((ok, ng) => {
+    G.client = google.accounts.oauth2.initTokenClient({
+      client_id: CLIENT_ID, scope: 'https://www.googleapis.com/auth/drive',
+      callback: r => { if (r.error) return ng(new Error('Googleのログインができませんでした（' + r.error + '）')); G.token = r.access_token; G.exp = Date.now() + r.expires_in * 1000; ok(G.token); },
+      error_callback: e => ng(new Error(e.type === 'popup_closed' ? 'ログイン画面が閉じられました。' : 'ポップアップが止められました。ブラウザでこのページのポップアップを許可してください。')),
+    });
+    G.client.requestAccessToken({ prompt: G.token ? '' : 'select_account' });
+  });
+}
+async function gfetch(url, opt = {}) {
+  const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + G.token } });
+  if (r.status === 401) { G.token = null; throw new Error('ログインの期限が切れました。もう一度ボタンを押してください。'); }
+  return r;
+}
+
+// フォルダを選ぶ画面
+function pickFolder() {
+  return new Promise(async (ok) => {
+    const path = [{ id: 'root', name: 'マイドライブ' }];
+    const bg = h('div', { cls:'modal', onclick: e => { if (e.target === bg) { bg.remove(); ok(null); } } });
+    const card = h('div', { cls:'card' }); bg.append(card); document.body.append(bg);
+    const q = h('input', { placeholder:'フォルダの名前でさがす（例：テキスト入力前）' });
+    q.addEventListener('keydown', e => { if (e.key === 'Enter') draw(q.value.trim()); });
+    async function draw(search) {
+      const cur = path[path.length - 1];
+      card.replaceChildren(h('div', { cls:'title' }, '入れるフォルダを選ぶ'), q,
+        h('div', { cls:'sub', style:'margin-top:8px' }, search ? '「' + search + '」の検索結果' : path.map(p => p.name).join(' ＞ ')),
+        h('div', { cls:'sub' }, '読みこみ中…'));
+      const cond = search ? `name contains '${search.replace(/['\\]/g, '\\$&')}'` : `'${cur.id}' in parents`;
+      let files = [];
+      try {
+        const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: cond + " and mimeType='application/vnd.google-apps.folder' and trashed=false",
+          fields: 'files(id,name)', orderBy: 'name', pageSize: '300', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' }));
+        files = (await r.json()).files || [];
+      } catch (e) { card.lastChild.textContent = errText(e); return; }
+      card.lastChild.remove();
+      card.append(h('div', { cls:'btns' },
+        path.length > 1 && !search && h('button', { onclick: () => { path.pop(); draw(); } }, '← 1つ上へ'),
+        search && h('button', { onclick: () => { q.value = ''; draw(); } }, '← もどる'),
+        !search && h('button', { cls:'main', onclick: () => { bg.remove(); ok({ id: cur.id, name: path.map(p => p.name).join(' ＞ ') }); } }, 'このフォルダに入れる'),
+        h('button', { onclick: () => { bg.remove(); ok(null); } }, 'やめる')));
+      if (!files.length) card.append(h('div', { cls:'sub', style:'margin-top:8px' }, '中にフォルダはありません'));
+      files.forEach(f => card.append(h('button', { cls:'folder', onclick: () => {
+        if (search) { path.splice(1); path.push(f); q.value = ''; } else path.push(f);
+        draw();
+      } }, '📁 ' + f.name)));
+    }
+    draw();
+  });
+}
+
+// 1つのファイルを送る。終わったら見る用のURLを返す
+async function uploadFile(file, folder, onProgress) {
+  const mark = 'up:' + folder.id + ':' + file.name + ':' + file.size + ':' + file.lastModified;
+  let session = localStorage.getItem(mark), start = 0;
+  if (session) {  // 前に途中で止まった物なら、どこまで届いたか聞く
+    const r = await gfetch(session, { method:'PUT', headers: { 'Content-Range': 'bytes */' + file.size } }).catch(() => null);
+    if (r && (r.status === 200 || r.status === 201)) { localStorage.removeItem(mark); return driveView((await r.json()).id); }
+    if (r && r.status === 308) { const m = (r.headers.get('Range') || '').match(/-(\d+)$/); start = m ? +m[1] + 1 : 0; }
+    else session = null;
+  }
+  if (!session) {
+    const r = await gfetch(UPLOAD, { method:'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': file.type || 'application/octet-stream', 'X-Upload-Content-Length': String(file.size) },
+      body: JSON.stringify({ name: file.name, parents: [folder.id] }) });
+    if (!r.ok) throw new Error('ドライブに入れられませんでした（' + r.status + '）。フォルダに書きこめるアカウントか確かめてください。');
+    session = r.headers.get('Location'); localStorage.setItem(mark, session);
+  }
+  while (true) {
+    const end = Math.min(start + CHUNK, file.size);
+    const r = await putChunk(session, file, start, end, done => onProgress(start + done, file.size));
+    if (r.status === 200 || r.status === 201) { localStorage.removeItem(mark); return driveView(JSON.parse(r.text).id); }
+    if (r.status === 308) { const m = (r.range || '').match(/-(\d+)$/); start = m ? +m[1] + 1 : end; onProgress(start, file.size); continue; }
+    if (r.status === 401) { G.token = null; throw new Error('ログインの期限が切れました。「続きから送る」を押すと、続きから送れます。'); }
+    throw new Error('送るのが止まりました（' + (r.status || '電波') + '）。「続きから送る」を押すと、続きから送れます。');
+  }
+}
+function putChunk(session, file, start, end, onp) {
+  return new Promise(ok => {
+    const x = new XMLHttpRequest();
+    x.open('PUT', session);
+    x.setRequestHeader('Authorization', 'Bearer ' + G.token);
+    x.setRequestHeader('Content-Range', `bytes ${start}-${end - 1}/${file.size}`);
+    x.upload.onprogress = e => onp(e.loaded);
+    x.onload = () => ok({ status: x.status, text: x.responseText, range: x.getResponseHeader('Range') });
+    x.onerror = () => ok({ status: 0 });
+    x.send(file.slice(start, end));
+  });
+}
+const driveView = id => 'https://drive.google.com/file/d/' + id + '/view';
+function size(n) { return n >= 1e9 ? (n / 1e9).toFixed(1) + 'GB' : Math.max(1, Math.round(n / 1e6)) + 'MB'; }
+
+// ドラッグで入れる場所。slot ごとに、前に選んだフォルダを覚えておく。onDone(url) で送り終わったURLを渡す
+function uploadBox(slot, onDone) {
+  const box = h('div', {});
+  if (!CLIENT_ID) return box;
+  const memo = 'folder:' + slot;
+  let folder = JSON.parse(localStorage.getItem(memo) || 'null'), queue = [];
+  const where = h('div', { cls:'sub' });
+  const status = h('div', { cls:'sub' }), bar = h('div', { cls:'bar', style:'display:none' }, h('div', {}));
+  const err = h('div', { cls:'err' });
+  const resume = h('button', { style:'display:none', onclick: () => run() }, '続きから送る');
+  const pick = h('input', { type:'file', multiple:true, style:'display:none' });
+  const drop = h('div', { cls:'drop', onclick: () => pick.click() }, 'ここにファイルをドラッグ（または押して選ぶ）');
+  const showWhere = () => where.textContent = '入れ先：' + (folder ? folder.name : 'まだ選んでいません');
+  showWhere();
+  async function choose() {
+    err.textContent = '';
+    try { await getToken(); const f = await pickFolder(); if (f) { folder = f; localStorage.setItem(memo, JSON.stringify(f)); showWhere(); } }
+    catch (e) { err.textContent = errText(e); }
+  }
+  async function run() {
+    resume.style.display = 'none'; err.textContent = '';
+    try { await getToken(); } catch (e) { err.textContent = errText(e); resume.style.display = ''; return; }
+    if (!folder) { await choose(); if (!folder) { resume.style.display = ''; return; } }
+    busy = true; G.uploading++;
+    try {
+      while (queue.length) {
+        const file = queue[0];
+        bar.style.display = '';
+        const t0 = Date.now();
+        const url = await uploadFile(file, folder, (done, all) => {
+          bar.firstChild.style.width = (done / all * 100).toFixed(1) + '%';
+          const sec = (Date.now() - t0) / 1000, speed = done / Math.max(sec, 1);
+          const rest = speed > 0 ? Math.round((all - done) / speed / 60) : null;
+          status.textContent = `${file.name}：${size(done)} / ${size(all)}` + (rest != null && sec > 5 ? `（あと${rest}分くらい）` : '') + (queue.length > 1 ? ` ・ 残り${queue.length - 1}個` : '');
+        });
+        queue.shift();
+        status.textContent = file.name + '：入れ終わりました';
+        onDone(url);
+      }
+      bar.style.display = 'none';
+    } catch (e) { err.textContent = errText(e); resume.style.display = ''; }
+    busy = false; G.uploading--;
+  }
+  let busy = false;
+  const add = files => { if (!files.length) return; queue.push(...files); if (!busy) run(); };
+  pick.addEventListener('change', () => { add([...pick.files]); pick.value = ''; });
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('on'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('on'));
+  drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('on'); add([...e.dataTransfer.files]); });
+  box.append(drop, pick, h('div', { cls:'row', style:'margin-top:6px' }, where, h('button', { onclick: choose }, 'フォルダを変える')),
+    status, bar, h('div', { cls:'btns' }, resume), err,
+    h('div', { cls:'sub' }, '※ 共有アカウントでログインして使う。送り終わるまで、この画面を閉じない・パソコンをスリープさせない。'));
+  return box;
+}
+
 function badUrls(v) {
   const bad = v.split('\n').map(s => s.trim()).filter(Boolean).find(u => !/^https?:\/\/\S+$/.test(u));
   return bad ? 'URLの形がおかしいです：' + bad.slice(0, 50) : '';
@@ -229,6 +411,7 @@ function renderNew(r) {
       : h('input', { type, placeholder: ph || '' });
     inputs[k] = el;
     card.append(h('label', {}, label), el);
+    if (k === 'urls') card.append(uploadBox('irai', url => { el.value = (el.value.trim() ? el.value.trim() + '\n' : '') + url; }));
   });
   const err = h('div', { cls:'err' });
   card.append(h('div', { cls:'btns' }, h('button', { cls:'main', onclick: () => {
