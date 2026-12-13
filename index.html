@@ -187,10 +187,12 @@ function renderDetail(r) {
 
   // 状態
   const err = h('div', { cls:'err' });
+  // 編集の部屋で、いつきが見ている時は「状態」と「仕上がり」は見るだけ（押すのは後輩）
+  const ownerView = r.type === 'edit' && S.me.isOwner;
   const st = h('div', { cls:'card' }, h('div', { cls:'k sub' }, '状態：' + it.status),
-    h('div', { cls:'btns' }, r.statuses.slice(1).map(s =>
+    !ownerView && h('div', { cls:'btns' }, r.statuses.slice(1).map(s =>
       h('button', { cls: s === it.status ? 'main' : '', onclick: () => save(() => call('apiUpdate', S.room, it.id, { status: s }), err) }, s))));
-  if (r.type === 'edit') {
+  if (r.type === 'edit' && !ownerView) {
     const du = h('textarea', { placeholder:'仕上がったファイルのURL（1行に1つ）', style:'min-height:60px' });
     du.value = it.doneUrl || '';
     // 送り終わったら、仕上がりのURLに足して自動で保存する（相手に通知も飛ぶ）
