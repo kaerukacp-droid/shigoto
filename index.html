@@ -246,7 +246,12 @@ function renderSettings() {
     h('div', { cls:'field' }, h('div', { cls:'v' },
       '1. App Storeで「ntfy」を入れる\n2. ntfyを開いて右上の「＋」を押す\n3. 下の名前を貼りつけて「Subscribe」を押す\n4. 通知を「許可」する')),
     h('div', { cls:'field' }, h('div', { cls:'k' }, 'あなた専用の通知の名前（ほかの人に教えない）'), h('code', {}, t)),
-    h('div', { cls:'btns' }, h('button', { onclick: (e) => { navigator.clipboard.writeText(t).then(() => e.target.textContent = 'コピーした'); } }, '名前をコピー'))));
+    h('div', { cls:'btns' }, h('button', { onclick: (e) => { navigator.clipboard.writeText(t).then(() => e.target.textContent = 'コピーした'); } }, '名前をコピー'))),
+    h('div', { cls:'card' }, h('div', { cls:'title' }, '自分専用のリンク'),
+      h('div', { cls:'sub' }, 'スマホやほかのパソコンで開く時に使う。ほかの人には送らない。'),
+      h('div', { cls:'btns' }, h('button', { onclick: (e) => {
+        navigator.clipboard.writeText(location.origin + location.pathname + '#k=' + KEY).then(() => e.target.textContent = 'コピーした');
+      } }, 'リンクをコピー'))));
 }
 
 // ---- 送る・読みこむ ----
