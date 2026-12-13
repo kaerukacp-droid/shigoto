@@ -79,7 +79,10 @@ async function call(fn, ...args) {
     res = await r.json();
   } catch (e) { throw new Error('つながりませんでした。電波を確かめて、もう一度ためしてください。'); }
   if (!res.ok) throw new Error(res.error);
-  return res.data;
+  const { notify, ...data } = res.data || {};
+  // 通知は、押した人の端末からntfyへ直接送る（Googleから送ると回数制限で断られるため）
+  if (notify) fetch('https://ntfy.sh', { method:'POST', body: JSON.stringify({ ...notify, click: location.origin + location.pathname }) }).catch(() => {});
+  return data;
 }
 function errText(e) { return String((e && e.message) || e).replace(/^(Exception|Error):\s*/, ''); }
 
