@@ -77,7 +77,7 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-const FN = { apiInit:'init', apiList:'list', apiCreate:'create', apiUpdate:'update', apiReply:'reply' };
+const FN = { apiInit:'init', apiList:'list', apiCreate:'create', apiUpdate:'update', apiReply:'reply', apiRemove:'remove' };
 async function call(fn, ...args) {
   let res;
   try {
@@ -233,6 +233,15 @@ function renderDetail(r) {
     save(() => call('apiReply', S.room, it.id, ta.value), err2);
   } }, '返事を送る')), err2);
   app.append(box);
+
+  // いつきだけ：間違えて送った依頼を消す（返事も一緒に消える。ドライブのファイルは残る）
+  if (S.me.isOwner) {
+    const err3 = h('div', { cls:'err' });
+    app.append(h('div', { cls:'btns' }, h('button', { style:'color:var(--red)', onclick: () => {
+      if (!confirm('「' + it.title + '」を消しますか？\n返事も一緒に消えます。元には戻せません。\n（ドライブに入れたファイルは消えません）')) return;
+      save(() => call('apiRemove', S.room, it.id), err3, true);
+    } }, '🗑 この' + (r.type === 'edit' ? '依頼' : '案件') + 'を消す')), err3);
+  }
 }
 
 // ---- ドライブに直接入れる（共有アカウントでGoogleにログインして使う） ----
