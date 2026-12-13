@@ -130,7 +130,9 @@ function render() {
   app.replaceChildren();
   if (!S.me) return;
   const r = room();
-  app.append(h('header', {}, h('h1', {}, '仕事の連絡'),
+  // 誰の画面か分かるように名前を出す
+  const who = S.me.isOwner ? '' : '（' + S.me.rooms.map(x => x.name).join('・') + '）';
+  app.append(h('header', {}, h('h1', {}, '仕事の連絡', h('span', { cls:'sub' }, who)),
     h('button', { onclick: () => go('settings') }, '通知の設定')));
   if (S.me.rooms.length > 1 && S.view === 'list') {
     app.append(h('div', { cls:'tabs' }, S.me.rooms.map(x =>
