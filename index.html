@@ -144,13 +144,14 @@ function render() {
   const who = S.me.isOwner ? '' : '（' + S.me.rooms.map(x => x.name).join('・') + (PREVIEW ? 'の画面・確認用' : '') + '）';
   app.append(h('header', {}, h('h1', {}, '仕事の連絡', h('span', { cls:'sub' }, who)),
     h('button', { onclick: () => go('settings') }, '通知の設定')));
-  if (S.me.rooms.length > 1 && S.view === 'list') {
+  // 部屋のタブ＋「完成動画」タブ（みんなに出す・2026-12-14 いつき）
+  if (S.view === 'list') {
     app.append(h('div', { cls:'tabs' }, S.me.rooms.map(x =>
       h('button', { cls:'tab' + (x.key === S.room ? ' on' : ''), onclick: () => switchRoom(x.key) }, x.name)),
-      S.me.isOwner && h('button', { cls:'tab' + (S.room === VIDEOS ? ' on' : ''), onclick: () => switchRoom(VIDEOS) }, '🎬 完成動画')));
+      h('button', { cls:'tab' + (S.room === VIDEOS ? ' on' : ''), onclick: () => switchRoom(VIDEOS) }, '🎬 完成動画')));
   }
   if (S.view === 'settings') return renderSettings();
-  if (S.room === VIDEOS && S.me.isOwner) return renderVideos();
+  if (S.room === VIDEOS) return renderVideos();
   if (!r) { app.append(h('div', { cls:'empty' }, 'まだ部屋がありません。')); return; }
   if (S.view === 'new') return renderNew(r);
   if (S.view === 'detail') return renderDetail(r);
@@ -498,7 +499,7 @@ async function switchRoom(key) {
   render(); if (key !== VIDEOS) await load();
 }
 
-// ---- いつきだけ：「完成動画」タブ（テキスト入力後のフォルダの中身を、動画の1場面つきで並べる）----
+// ---- みんな：「完成動画」タブ（テキスト入力後のフォルダの中身を、動画の1場面つきで並べる）----
 const VIDEOS = '_videos';
 const V = { folder: JSON.parse(localStorage.getItem('folder:videos') || localStorage.getItem('folder:shiage') || 'null'), files: null, err: '' };
 function renderVideos() {
@@ -544,7 +545,14 @@ async function loadVideos() {
   V.err = '';
   try {
     await getToken();
-    if (!V.folder) { const f = await pickFolder(); if (!f) return; V.folder = f; localStorage.setItem('folder:videos', JSON.stringify(f)); }
+    if (!V.folder) {  // まず「テキスト入力後」という名前のフォルダを探す。1つだけならそれを使う
+      const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: "name='テキスト入力後' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+        fields: 'files(id,name)', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' }));
+      const found = r.ok ? ((await r.json()).files || []) : [];
+      const f = found.length === 1 ? found[0] : await pickFolder();
+      if (!f) return;
+      V.folder = f; localStorage.setItem('folder:videos', JSON.stringify(f));
+    }
     V.files = null; render(); app.append(h('div', { cls:'empty' }, '読みこみ中…'));
     let files = [], page = '';
     do {
