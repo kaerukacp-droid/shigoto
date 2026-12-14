@@ -50,6 +50,10 @@
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; padding:16px; z-index:9; }
   .modal .card { width:100%; max-width:520px; max-height:80vh; overflow:auto; margin:0; }
   .folder { display:block; width:100%; text-align:left; margin-top:6px; }
+  .vrow { display:flex; gap:12px; align-items:flex-start; }
+  .thumb { width:160px; aspect-ratio:16/9; flex:none; border-radius:8px; background:#1f2937; color:#fff; display:flex; align-items:center; justify-content:center; font-size:28px; overflow:hidden; }
+  .thumb img { width:100%; height:100%; object-fit:cover; }
+  @media (max-width:480px) { .thumb { width:110px; } }
 </style>
 </head>
 <body>
@@ -142,9 +146,11 @@ function render() {
     h('button', { onclick: () => go('settings') }, '通知の設定')));
   if (S.me.rooms.length > 1 && S.view === 'list') {
     app.append(h('div', { cls:'tabs' }, S.me.rooms.map(x =>
-      h('button', { cls:'tab' + (x.key === S.room ? ' on' : ''), onclick: () => switchRoom(x.key) }, x.name))));
+      h('button', { cls:'tab' + (x.key === S.room ? ' on' : ''), onclick: () => switchRoom(x.key) }, x.name)),
+      S.me.isOwner && h('button', { cls:'tab' + (S.room === VIDEOS ? ' on' : ''), onclick: () => switchRoom(VIDEOS) }, '🎬 完成動画')));
   }
   if (S.view === 'settings') return renderSettings();
+  if (S.room === VIDEOS && S.me.isOwner) return renderVideos();
   if (!r) { app.append(h('div', { cls:'empty' }, 'まだ部屋がありません。')); return; }
   if (S.view === 'new') return renderNew(r);
   if (S.view === 'detail') return renderDetail(r);
@@ -489,7 +495,68 @@ async function save(fn, errEl, back) {
 
 async function switchRoom(key) {
   S.room = key; localStorage.setItem('room', key); S.items = []; S.replies = [];
-  render(); await load();
+  render(); if (key !== VIDEOS) await load();
+}
+
+// ---- いつきだけ：「完成動画」タブ（テキスト入力後のフォルダの中身を、動画の1場面つきで並べる）----
+const VIDEOS = '_videos';
+const V = { folder: JSON.parse(localStorage.getItem('folder:videos') || localStorage.getItem('folder:shiage') || 'null'), files: null, err: '' };
+function renderVideos() {
+  const box = h('div', {});
+  app.append(h('div', { cls:'card' },
+    h('div', { cls:'sub' }, 'フォルダ：' + (V.folder ? V.folder.name : 'まだ選んでいません')),
+    h('div', { cls:'btns' },
+      h('button', { cls:'main', onclick: () => loadVideos() }, V.files ? '読みこみ直す' : '一覧を出す'),
+      h('button', { onclick: async () => {
+        try { await getToken(); const f = await pickFolder(); if (f) { V.folder = f; localStorage.setItem('folder:videos', JSON.stringify(f)); loadVideos(); } }
+        catch (e) { V.err = errText(e); render(); }
+      } }, 'フォルダを変える')),
+    h('div', { cls:'sub' }, 'ダウンロードは共有アカウントでGoogleにログインしたブラウザで。'),
+    V.err && h('div', { cls:'err' }, V.err)), box);
+  if (!V.files) return;
+  if (!V.files.length) { box.append(h('div', { cls:'empty' }, 'このフォルダにファイルはありません')); return; }
+  V.files.forEach(f => {
+    const pic = h('div', { cls:'thumb' }, '🎬');
+    if (f.thumbnailLink) showThumb(pic, f.thumbnailLink.replace(/=s\d+$/, '=s480'));
+    const sec = f.videoMediaMetadata && +f.videoMediaMetadata.durationMillis ? Math.round(f.videoMediaMetadata.durationMillis / 1000) : 0;
+    box.append(h('div', { cls:'card vrow' }, pic,
+      h('div', { style:'flex:1; min-width:0' },
+        h('div', { cls:'title' }, f.name),
+        h('div', { cls:'sub' }, [f.createdTime && f.createdTime.slice(0, 10).replace(/-/g, '/'), f.size && size(+f.size),
+          sec && Math.floor(sec / 60) + '分' + String(sec % 60).padStart(2, '0') + '秒'].filter(Boolean).join(' ・ ')),
+        h('div', { cls:'btns' },
+          h('a', { cls:'btn main', href: 'https://drive.google.com/uc?export=download&id=' + f.id, target:'_blank', rel:'noopener' }, 'ダウンロード'),
+          h('a', { cls:'btn', href: driveView(f.id), target:'_blank', rel:'noopener' }, '見る')))));
+  });
+}
+// 動画の1場面（ドライブが自動で作る小さい画像）。そのまま出せなければログインつきで取りに行く
+function showThumb(el, url) {
+  const img = h('img', { src: url, referrerpolicy: 'no-referrer', alt: '' });
+  img.onload = () => el.replaceChildren(img);
+  img.onerror = async () => {
+    try {
+      const r = await gfetch(url); if (!r.ok) return;
+      const b = await r.blob(); const i2 = h('img', { src: URL.createObjectURL(b), alt: '' }); el.replaceChildren(i2);
+    } catch (e) {}
+  };
+}
+async function loadVideos() {
+  V.err = '';
+  try {
+    await getToken();
+    if (!V.folder) { const f = await pickFolder(); if (!f) return; V.folder = f; localStorage.setItem('folder:videos', JSON.stringify(f)); }
+    V.files = null; render(); app.append(h('div', { cls:'empty' }, '読みこみ中…'));
+    let files = [], page = '';
+    do {
+      const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: `'${V.folder.id}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`,
+        fields: 'nextPageToken,files(id,name,size,createdTime,mimeType,thumbnailLink,videoMediaMetadata(durationMillis))',
+        orderBy: 'createdTime desc', pageSize: '200', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(page ? { pageToken: page } : {}) }));
+      if (!r.ok) throw new Error('フォルダを読みこめませんでした（' + r.status + '）。共有アカウントでログインしているか確かめてください。');
+      const d = await r.json(); files = files.concat(d.files || []); page = d.nextPageToken || '';
+    } while (page);
+    V.files = files;
+  } catch (e) { V.err = errText(e); }
+  if (S.room === VIDEOS) render();
 }
 
 async function load() {
