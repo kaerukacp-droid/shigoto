@@ -27,9 +27,11 @@
   .sub { color:var(--sub); font-size:13px; }
   .pill { font-size:12px; border-radius:999px; padding:2px 9px; background:#eeede8; color:var(--sub); white-space:nowrap; }
   .pill.red { background:var(--red); color:#fff; } .pill.yel { background:#f2c14e; color:#3d2a00; } .pill.green { background:var(--greenbg); color:var(--green); }
+  .pills { display:flex; flex-direction:column; align-items:flex-end; gap:4px; flex:none; }
+  .duerow { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px; }
   .dates { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-top:8px; }
   .date { background:#f1f0eb; border-radius:8px; padding:4px; text-align:center; font-size:12px; }
-  .date.red { background:var(--red); color:#fff; } .date.yel { background:#f2c14e; color:#3d2a00; }
+  .date.red { background:var(--red); color:#fff; } .date.yel { background:#f2c14e; color:#3d2a00; } .date.green { background:var(--greenbg); color:var(--green); }
   button, .btn { font:inherit; font-size:14px; border:1px solid var(--line); background:var(--card); color:var(--text); border-radius:10px; padding:8px 14px; cursor:pointer; text-decoration:none; display:inline-block; }
   .btn.main, button.main { background:var(--text); color:#fff; border-color:var(--text); }
   .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
@@ -116,7 +118,14 @@ function leftText(d) {
   return n < 0 ? (-n) + '日すぎ' : n === 0 ? '今日まで' : 'あと' + n + '日';
 }
 function md(d) { return d ? d.slice(5).replace('-', '/') : '—'; }
-function mainDue(it) { return room().type === 'edit' ? it.due : (it.deadline || it.videoDue || it.jiconteDue); }
+// えまさんの案件：期限は3つ。それぞれ、いつきが「完了」を付けられる（2026-12-18 いつき）
+const DUES = [['jiconteDue','字コンテ'], ['videoDue','動画'], ['deadline','デッドライン']];
+function dueDone(it, k) { return isDone(it) || String(it.doneDues || '').split(',').includes(k); }
+// 並び順とカードの色は、まだ完了していない期限のうち一番早い日に合わせる
+function mainDue(it) {
+  if (room().type === 'edit') return it.due;
+  return DUES.filter(([k]) => it[k] && !dueDone(it, k)).map(([k]) => it[k]).sort()[0];
+}
 function isDone(it) { return it.status === '完了'; }
 
 // ---- ドライブのURLならダウンロード用に変える ----
@@ -162,6 +171,12 @@ function go(view, sel) { S.view = view; S.sel = sel || null; render(); window.sc
 
 function canCreate(r) { return r.type === 'ema' || S.me.isOwner; }
 
+// 期限1つ分の「あと何日」。完了したら緑の「完了」
+function duePill(it, k, head) {
+  const ok = dueDone(it, k);
+  return h('span', { cls:'pill ' + (ok ? 'green' : level(it[k])) }, (head || '') + (ok ? '完了' : leftText(it[k])));
+}
+
 function renderList(r) {
   const items = S.items.slice().sort((a, b) => {
     if (isDone(a) !== isDone(b)) return isDone(a) ? 1 : -1;
@@ -174,12 +189,14 @@ function renderList(r) {
     const nReply = S.replies.filter(x => x.itemId === it.id).length;
     const card = h('div', { cls:'card click ' + (isDone(it) ? 'done' : lv), onclick: () => go('detail', it.id) },
       h('div', { cls:'row' }, h('span', { cls:'title' }, it.title),
-        h('span', { cls:'pill ' + (isDone(it) ? 'green' : lv) }, isDone(it) ? '完了' : (leftText(due) || it.status))),
+        r.type === 'edit' || isDone(it) || !DUES.some(([k]) => it[k])
+          ? h('span', { cls:'pill ' + (isDone(it) ? 'green' : lv) }, isDone(it) ? '完了' : (leftText(due) || it.status))
+          : h('div', { cls:'pills' }, DUES.filter(([k]) => it[k]).map(([k, name]) => duePill(it, k, name + ' ')))),
       r.type === 'edit'
         ? h('div', { cls:'sub' }, '納期 ' + md(it.due) + ' ・ ' + it.status + (nReply ? ' ・ 返事' + nReply : ''))
         : [h('div', { cls:'sub' }, 'DM ' + md(it.dmDate) + ' ・ ' + it.status + (nReply ? ' ・ 返事' + nReply : '')),
-           h('div', { cls:'dates' }, [['字コンテ', it.jiconteDue], ['動画', it.videoDue], ['期限', it.deadline]].map(([k, d]) =>
-             h('div', { cls:'date ' + (isDone(it) ? '' : level(d)) }, k, h('br'), md(d))))]);
+           h('div', { cls:'dates' }, DUES.map(([k, name]) =>
+             h('div', { cls:'date ' + (isDone(it) || !it[k] ? '' : dueDone(it, k) ? 'green' : level(it[k])) }, name, h('br'), md(it[k]))))]);
     app.append(card);
   });
   if (canCreate(r)) app.append(h('button', { cls:'main fab', onclick: () => go('new') }, '＋ 新しく送る'));
@@ -201,10 +218,22 @@ function renderDetail(r) {
   const parts = r.type === 'edit'
     ? [f('納期', it.due && (it.due + '（' + leftText(it.due) + '）')), fu('素材', it.urls, onGetMaterial), f('注意点', it.note), fu('仕上がり', it.doneUrl)]
     : [f('DMが来た日', it.dmDate), f('案件の内容', it.detail), fu('オリエンシート', it.orientUrl),
-       f('字コンテの納期', it.jiconteDue), f('動画の納期', it.videoDue),
-       f('デッドライン', it.deadline && (it.deadline + '（' + leftText(it.deadline) + '）')), f('メモ', it.memo)];
+       f('メモ', it.memo)];
   parts.filter(Boolean).forEach(p => card.append(p));
   app.append(card);
+
+  // 期限ごとの完了ボタン（押せるのはいつきだけ。えまさんには表示だけ）
+  if (r.type !== 'edit' && DUES.some(([k]) => it[k])) {
+    const errD = h('div', { cls:'err' });
+    app.append(h('div', { cls:'card' }, h('div', { cls:'k sub' }, '期限'),
+      DUES.filter(([k]) => it[k]).map(([k, name]) => {
+        const ok = dueDone(it, k);
+        return h('div', { cls:'duerow' },
+          h('div', {}, h('div', {}, name + ' ' + md(it[k])), duePill(it, k)),
+          S.me.isOwner && !isDone(it) && h('button', { cls: ok ? '' : 'main',
+            onclick: () => save(() => call('apiUpdate', S.room, it.id, { dueDone: { key: k, done: !ok } }), errD) }, ok ? '完了を取り消す' : '完了にする'));
+      }), errD));
+  }
 
   // 状態
   const err = h('div', { cls:'err' });
