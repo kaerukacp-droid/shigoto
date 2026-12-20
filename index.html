@@ -157,10 +157,12 @@ function render() {
   if (S.view === 'list') {
     app.append(h('div', { cls:'tabs' }, S.me.rooms.map(x =>
       h('button', { cls:'tab' + (x.key === S.room ? ' on' : ''), onclick: () => switchRoom(x.key) }, x.name)),
-      h('button', { cls:'tab' + (S.room === VIDEOS ? ' on' : ''), onclick: () => switchRoom(VIDEOS) }, '🎬 完成動画')));
+      h('button', { cls:'tab' + (S.room === VIDEOS ? ' on' : ''), onclick: () => switchRoom(VIDEOS) }, '🎬 完成動画'),
+      h('button', { cls:'tab' + (S.room === VAULT ? ' on' : ''), onclick: () => switchRoom(VAULT) }, '✂️ CP切り抜き動画保管庫')));
   }
   if (S.view === 'settings') return renderSettings();
   if (S.room === VIDEOS) return renderVideos();
+  if (S.room === VAULT) return renderVault();
   if (!r) { app.append(h('div', { cls:'empty' }, 'まだ部屋がありません。')); return; }
   if (S.view === 'new') return renderNew(r);
   if (S.view === 'detail') return renderDetail(r);
@@ -324,7 +326,7 @@ async function gfetch(url, opt = {}) {
 }
 
 // フォルダを選ぶ画面
-function pickFolder() {
+function pickFolder(newName) {
   return new Promise(async (ok) => {
     const path = [{ id: 'root', name: 'マイドライブ' }];
     const bg = h('div', { cls:'modal', onclick: e => { if (e.target === bg) { bg.remove(); ok(null); } } });
@@ -348,6 +350,15 @@ function pickFolder() {
         path.length > 1 && !search && h('button', { onclick: () => { path.pop(); draw(); } }, '← 1つ上へ'),
         search && h('button', { onclick: () => { q.value = ''; draw(); } }, '← もどる'),
         !search && h('button', { cls:'main', onclick: () => { bg.remove(); ok({ id: cur.id, name: path.map(p => p.name).join(' ＞ ') }); } }, 'このフォルダに入れる'),
+        newName && !search && h('button', { onclick: async e => {
+          e.target.disabled = true;
+          try {
+            const r = await gfetch(DRIVE + '?supportsAllDrives=true&fields=id,name', { method:'POST', headers: { 'Content-Type':'application/json' },
+              body: JSON.stringify({ name: newName, mimeType: 'application/vnd.google-apps.folder', parents: [cur.id] }) });
+            if (!r.ok) throw new Error('フォルダを作れませんでした（' + r.status + '）');
+            const f = await r.json(); bg.remove(); ok({ id: f.id, name: path.map(p => p.name).concat(f.name).join(' ＞ ') });
+          } catch (x) { e.target.disabled = false; card.append(h('div', { cls:'err' }, errText(x))); }
+        } }, 'ここに「' + newName + '」を作る'),
         h('button', { onclick: () => { bg.remove(); ok(null); } }, 'やめる')));
       if (!files.length) card.append(h('div', { cls:'sub', style:'margin-top:8px' }, '中にフォルダはありません'));
       files.forEach(f => card.append(h('button', { cls:'folder', onclick: () => {
@@ -360,7 +371,7 @@ function pickFolder() {
 }
 
 // 1つのファイルを送る。終わったら見る用のURLを返す
-async function uploadFile(file, folder, onProgress) {
+async function uploadFile(file, folder, onProgress, marks) {
   const mark = 'up:' + folder.id + ':' + file.name + ':' + file.size + ':' + file.lastModified;
   let session = localStorage.getItem(mark), start = 0;
   if (session) {  // 前に途中で止まった物なら、どこまで届いたか聞く
@@ -372,7 +383,7 @@ async function uploadFile(file, folder, onProgress) {
   if (!session) {
     const r = await gfetch(UPLOAD, { method:'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8',
       'X-Upload-Content-Type': file.type || 'application/octet-stream', 'X-Upload-Content-Length': String(file.size) },
-      body: JSON.stringify({ name: file.name, parents: [folder.id] }) });
+      body: JSON.stringify({ name: file.name, parents: [folder.id], appProperties: marks }) });
     if (!r.ok) throw new Error('ドライブに入れられませんでした（' + r.status + '）。フォルダに書きこめるアカウントか確かめてください。');
     session = r.headers.get('Location'); localStorage.setItem(mark, session);
   }
@@ -401,16 +412,17 @@ const driveView = id => 'https://drive.google.com/file/d/' + id + '/view';
 function size(n) { return n >= 1e9 ? (n / 1e9).toFixed(1) + 'GB' : Math.max(1, Math.round(n / 1e6)) + 'MB'; }
 
 // ドラッグで入れる場所。slot ごとに、前に選んだフォルダを覚えておく。onDone(url) で送り終わったURLを渡す
-function uploadBox(slot, onDone) {
+// opt.folder：入れ先を固定（選ばせない） / opt.marks：ファイルに付ける目印 / opt.accept：選べるファイルの種類
+function uploadBox(slot, onDone, opt = {}) {
   const box = h('div', {});
   if (!CLIENT_ID) return box;
   const memo = 'folder:' + slot;
-  let folder = JSON.parse(localStorage.getItem(memo) || 'null'), queue = [];
+  let folder = opt.folder || JSON.parse(localStorage.getItem(memo) || 'null'), queue = [];
   const where = h('div', { cls:'sub' });
   const status = h('div', { cls:'sub' }), bar = h('div', { cls:'bar', style:'display:none' }, h('div', {}));
   const err = h('div', { cls:'err' });
   const resume = h('button', { style:'display:none', onclick: () => run() }, '続きから送る');
-  const pick = h('input', { type:'file', multiple:true, style:'display:none' });
+  const pick = h('input', { type:'file', multiple:true, accept: opt.accept, style:'display:none' });
   const drop = h('div', { cls:'drop', onclick: () => pick.click() }, 'ここにファイルをドラッグ（または押して選ぶ）');
   const showWhere = () => where.textContent = '入れ先：' + (folder ? folder.name : 'まだ選んでいません');
   showWhere();
@@ -434,7 +446,7 @@ function uploadBox(slot, onDone) {
           const sec = (Date.now() - t0) / 1000, speed = done / Math.max(sec, 1);
           const rest = speed > 0 ? Math.round((all - done) / speed / 60) : null;
           status.textContent = `${file.name}：${size(done)} / ${size(all)}` + (rest != null && sec > 5 ? `（あと${rest}分くらい）` : '') + (queue.length > 1 ? ` ・ 残り${queue.length - 1}個` : '');
-        });
+        }, opt.marks);
         queue.shift();
         status.textContent = file.name + '：入れ終わりました';
         onDone(url);
@@ -449,7 +461,7 @@ function uploadBox(slot, onDone) {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('on'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('on'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('on'); add([...e.dataTransfer.files]); });
-  box.append(drop, pick, h('div', { cls:'row', style:'margin-top:6px' }, where, h('button', { onclick: choose }, 'フォルダを変える')),
+  box.append(drop, pick, h('div', { cls:'row', style:'margin-top:6px' }, where, !opt.folder && h('button', { onclick: choose }, 'フォルダを変える')),
     status, bar, h('div', { cls:'btns' }, resume), err,
     h('div', { cls:'sub' }, '※ 共有アカウントでログインして使う。送り終わるまで、この画面を閉じない・パソコンをスリープさせない。'));
   return box;
@@ -525,7 +537,7 @@ async function save(fn, errEl, back) {
 
 async function switchRoom(key) {
   S.room = key; localStorage.setItem('room', key); S.items = []; S.replies = [];
-  render(); if (key !== VIDEOS) await load();
+  render(); if (key !== VIDEOS && key !== VAULT) await load();
 }
 
 // ---- みんな：「完成動画」タブ（テキスト入力後のフォルダの中身を、動画の1場面つきで並べる）----
@@ -546,18 +558,24 @@ function renderVideos() {
   if (!V.files) return;
   if (!V.files.length) { box.append(h('div', { cls:'empty' }, 'このフォルダにファイルはありません')); return; }
   V.files.forEach(f => {
-    const pic = h('div', { cls:'thumb' }, '🎬');
-    if (f.thumbnailLink) showThumb(pic, f.thumbnailLink.replace(/=s\d+$/, '=s480'));
-    const sec = f.videoMediaMetadata && +f.videoMediaMetadata.durationMillis ? Math.round(f.videoMediaMetadata.durationMillis / 1000) : 0;
-    box.append(h('div', { cls:'card vrow' }, pic,
+    box.append(h('div', { cls:'card vrow' }, thumb(f),
       h('div', { style:'flex:1; min-width:0' },
         h('div', { cls:'title' }, f.name),
-        h('div', { cls:'sub' }, [f.createdTime && f.createdTime.slice(0, 10).replace(/-/g, '/'), f.size && size(+f.size),
-          sec && Math.floor(sec / 60) + '分' + String(sec % 60).padStart(2, '0') + '秒'].filter(Boolean).join(' ・ ')),
+        h('div', { cls:'sub' }, fileInfo(f)),
         h('div', { cls:'btns' },
           h('a', { cls:'btn main', href: 'https://drive.google.com/uc?export=download&id=' + f.id, target:'_blank', rel:'noopener' }, 'ダウンロード'),
           h('a', { cls:'btn', href: driveView(f.id), target:'_blank', rel:'noopener' }, '見る')))));
   });
+}
+function thumb(f) {
+  const pic = h('div', { cls:'thumb' }, '🎬');
+  if (f.thumbnailLink) showThumb(pic, f.thumbnailLink.replace(/=s\d+$/, '=s480'));
+  return pic;
+}
+function fileInfo(f) {
+  const sec = f.videoMediaMetadata && +f.videoMediaMetadata.durationMillis ? Math.round(f.videoMediaMetadata.durationMillis / 1000) : 0;
+  return [f.createdTime && f.createdTime.slice(0, 10).replace(/-/g, '/'), f.size && size(+f.size),
+    sec && Math.floor(sec / 60) + '分' + String(sec % 60).padStart(2, '0') + '秒'].filter(Boolean).join(' ・ ');
 }
 // 動画の1場面（ドライブが自動で作る小さい画像）。そのまま出せなければログインつきで取りに行く
 function showThumb(el, url) {
@@ -583,17 +601,124 @@ async function loadVideos() {
       V.folder = f; localStorage.setItem('folder:videos', JSON.stringify(f));
     }
     V.files = null; render(); app.append(h('div', { cls:'empty' }, '読みこみ中…'));
-    let files = [], page = '';
-    do {
-      const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: `'${V.folder.id}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`,
-        fields: 'nextPageToken,files(id,name,size,createdTime,mimeType,thumbnailLink,videoMediaMetadata(durationMillis))',
-        orderBy: 'createdTime desc', pageSize: '200', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(page ? { pageToken: page } : {}) }));
-      if (!r.ok) throw new Error('フォルダを読みこめませんでした（' + r.status + '）。共有アカウントでログインしているか確かめてください。');
-      const d = await r.json(); files = files.concat(d.files || []); page = d.nextPageToken || '';
-    } while (page);
-    V.files = files;
+    V.files = await listFiles(V.folder.id);
   } catch (e) { V.err = errText(e); }
   if (S.room === VIDEOS) render();
+}
+
+const FILE_FIELDS = 'id,name,size,createdTime,mimeType,thumbnailLink,appProperties,videoMediaMetadata(durationMillis)';
+async function listFiles(folderId) {
+  let files = [], page = '';
+  do {
+    const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: `'${folderId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`,
+      fields: 'nextPageToken,files(' + FILE_FIELDS + ')',
+      orderBy: 'createdTime desc', pageSize: '200', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(page ? { pageToken: page } : {}) }));
+    if (!r.ok) throw new Error('フォルダを読みこめませんでした（' + r.status + '）。共有アカウントでログインしているか確かめてください。');
+    const d = await r.json(); files = files.concat(d.files || []); page = d.nextPageToken || '';
+  } while (page);
+  return files;
+}
+
+// ---- みんな：「CP切り抜き動画保管庫」タブ（2026-12-20 いつき）----
+// みんなが動画を入れて、いつきが手元に保存したら「保存した」を押す → その欄が薄くなって下に下がる。
+// 入れ先のフォルダを決めるのはいつきだけ。決めたフォルダに目印（cpVault）を付け、ほかの人の画面はその目印で同じフォルダを探す。
+// 「保存した」の記録も、ドライブの動画そのものに目印（cpSaved）で付ける。だからスプレッドシートも Apps Script も使わない。
+const VAULT = '_vault', VAULT_NAME = 'CP切り抜き動画保管庫';
+const K = { folder:null, files:null, err:'', loading:false, box:null, list:null };
+async function setMarks(id, marks) {
+  const r = await gfetch(DRIVE + '/' + id + '?supportsAllDrives=true&fields=' + encodeURIComponent(FILE_FIELDS), { method:'PATCH',
+    headers: { 'Content-Type':'application/json' }, body: JSON.stringify({ appProperties: marks }) });
+  if (!r.ok) throw new Error('ドライブに記録できませんでした（' + r.status + '）。共有アカウントでログインしているか確かめてください。');
+  return r.json();
+}
+async function findVaults() {
+  const r = await gfetch(DRIVE + '?' + new URLSearchParams({ q: "appProperties has { key='cpVault' and value='1' } and mimeType='application/vnd.google-apps.folder' and trashed=false",
+    fields: 'files(id,name)', orderBy: 'modifiedTime desc', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' }));
+  if (!r.ok) throw new Error('保管庫のフォルダを探せませんでした（' + r.status + '）。');
+  return (await r.json()).files || [];
+}
+async function loadVault() {
+  if (K.loading) return;
+  K.loading = true; K.err = '';
+  try {
+    await getToken();
+    if (S.room === VAULT) render();
+    const f = (await findVaults())[0] || null;
+    if (!f || !K.folder || f.id !== K.folder.id) K.box = null;
+    K.folder = f;
+    K.files = f ? await listFiles(f.id) : null;
+    if (!f && !S.me.isOwner) K.err = 'いつきが、まだ入れ先のフォルダを決めていません。';
+  } catch (e) { K.err = errText(e); }
+  K.loading = false;
+  if (S.room === VAULT) render();
+}
+async function chooseVault() {
+  K.err = '';
+  try {
+    await getToken();
+    const f = await pickFolder(VAULT_NAME); if (!f) return;
+    const old = await findVaults();
+    await setMarks(f.id, { cpVault: '1' });
+    for (const o of old) if (o.id !== f.id) await setMarks(o.id, { cpVault: null });
+    await loadVault();
+  } catch (e) { K.err = errText(e); if (S.room === VAULT) render(); }
+}
+function renderVault() {
+  loadGis().catch(() => {});  // 先に読んでおく（iPhoneでログイン画面が止められにくいように）
+  app.append(h('div', { cls:'card' },
+    h('div', { cls:'sub' }, '切り抜き動画を、みんなで入れておく場所。' + (K.folder ? 'フォルダ：' + K.folder.name : '')),
+    h('div', { cls:'btns' },
+      h('button', { cls: K.files ? '' : 'main', onclick: loadVault }, K.files ? '読みこみ直す' : 'ログインして開く'),
+      S.me.isOwner && G.token && !K.loading && h('button', { cls: K.folder ? '' : 'main', onclick: chooseVault }, K.folder ? 'フォルダを変える' : '入れ先のフォルダを決める')),
+    h('div', { cls:'sub' }, '共有アカウントでGoogleにログインして使う。'),
+    K.err && h('div', { cls:'err' }, K.err)));
+  if (K.loading) app.append(h('div', { cls:'empty' }, '読みこみ中…'));
+  if (!K.folder || !K.files) return;
+  // 送っている途中でタブを移っても進み具合が消えないように、入れる場所は1回作った物を使い回す
+  if (!K.box) {
+    const by = S.me.isOwner ? 'いつき' : S.me.rooms.map(x => x.name).join('・');
+    K.box = h('div', { cls:'card' }, h('div', { cls:'title' }, '動画を入れる'),
+      uploadBox('vault', vaultAdded, { folder: K.folder, marks: { cpBy: by }, accept: 'video/*' }));
+  }
+  K.list = h('div', {});
+  app.append(K.box, K.list);
+  drawVault();
+}
+// 入れ終わった1本だけを一覧に足す（まだ送っている物があるので、全部は読みこみ直さない）
+async function vaultAdded(url) {
+  try {
+    const id = url.match(/\/d\/([\w-]+)/)[1];
+    const r = await gfetch(DRIVE + '/' + id + '?supportsAllDrives=true&fields=' + encodeURIComponent(FILE_FIELDS));
+    if (!r.ok) return;
+    const f = await r.json();
+    if (K.files && !K.files.some(x => x.id === f.id)) K.files.unshift(f);
+    if (S.room === VAULT && K.list) drawVault();
+  } catch (e) {}  // 一覧に出せなくても動画は入っている。「読みこみ直す」で出る
+}
+const vaultSaved = f => (f.appProperties || {}).cpSaved || '';
+function drawVault() {
+  const files = [...K.files.filter(f => !vaultSaved(f)), ...K.files.filter(vaultSaved)];
+  K.list.replaceChildren(h('div', { cls:'sub', style:'margin:0 0 8px' }, 'まだ保存していない動画：' + K.files.filter(f => !vaultSaved(f)).length + '本'));
+  if (!files.length) K.list.append(h('div', { cls:'empty' }, 'まだ動画はありません'));
+  files.forEach(f => {
+    const ok = vaultSaved(f), by = (f.appProperties || {}).cpBy, err = h('div', { cls:'err' });
+    K.list.append(h('div', { cls:'card vrow' + (ok ? ' done' : '') }, thumb(f),
+      h('div', { style:'flex:1; min-width:0' },
+        h('div', { cls:'row' }, h('span', { cls:'title' }, f.name), ok && h('span', { cls:'pill green' }, '保存済み')),
+        h('div', { cls:'sub' }, [by && by + 'から', fileInfo(f)].filter(Boolean).join(' ・ ')),
+        h('div', { cls:'btns' },
+          h('a', { cls:'btn' + (ok ? '' : ' main'), href: 'https://drive.google.com/uc?export=download&id=' + f.id, target:'_blank', rel:'noopener' }, 'ダウンロード'),
+          h('a', { cls:'btn', href: driveView(f.id), target:'_blank', rel:'noopener' }, '見る'),
+          S.me.isOwner && h('button', { onclick: async e => {  // 押せるのはいつきだけ
+            e.target.disabled = true; err.textContent = '';
+            try {
+              await getToken();
+              const d = await setMarks(f.id, { cpSaved: ok ? null : new Date().toISOString() });
+              f.appProperties = d.appProperties || {}; drawVault();
+            } catch (x) { err.textContent = errText(x); e.target.disabled = false; }
+          } }, ok ? '取り消す' : '✓ 保存した')),
+        err)));
+  });
 }
 
 async function load() {
