@@ -89,7 +89,7 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 
-const FN = { apiInit:'init', apiList:'list', apiCreate:'create', apiUpdate:'update', apiReply:'reply', apiRemove:'remove' };
+const FN = { apiInit:'init', apiList:'list', apiCreate:'create', apiUpdate:'update', apiReply:'reply', apiRemove:'remove', apiEdit:'edit' };
 async function call(fn, ...args) {
   let res;
   try {
@@ -165,6 +165,7 @@ function render() {
   if (S.room === VAULT) return renderVault();
   if (!r) { app.append(h('div', { cls:'empty' }, 'まだ部屋がありません。')); return; }
   if (S.view === 'new') return renderNew(r);
+  if (S.view === 'edit') return renderNew(r, S.items.find(x => x.id === S.sel));
   if (S.view === 'detail') return renderDetail(r);
   renderList(r);
 }
@@ -172,6 +173,8 @@ function render() {
 function go(view, sel) { S.view = view; S.sel = sel || null; render(); window.scrollTo(0, 0); }
 
 function canCreate(r) { return r.type === 'ema' || S.me.isOwner; }
+// えまさんの画面だけ：自分が入れた案件の中身を後から直せる（2026-12-25 いつき）
+function canEdit(r, it) { return r.type === 'ema' && !S.me.isOwner && it.from !== 'いつき'; }
 
 // 期限1つ分の「あと何日」。完了したら緑の「完了」
 function duePill(it, k, head) {
@@ -222,6 +225,7 @@ function renderDetail(r) {
     : [f('DMが来た日', it.dmDate), f('案件の内容', it.detail), fu('オリエンシート', it.orientUrl),
        f('メモ', it.memo)];
   parts.filter(Boolean).forEach(p => card.append(p));
+  if (canEdit(r, it)) card.append(h('div', { cls:'btns' }, h('button', { onclick: () => go('edit', it.id) }, '✏️ 中身を直す')));
   app.append(card);
 
   // 期限ごとの完了ボタン（押せるのはいつきだけ。えまさんには表示だけ）
@@ -472,17 +476,19 @@ function badUrls(v) {
   return bad ? 'URLの形がおかしいです：' + bad.slice(0, 50) : '';
 }
 
-function renderNew(r) {
-  app.append(h('button', { cls:'back', onclick: () => go('list') }, '← 一覧へ'));
+// old を渡すと、今の中身が入った「直す」画面になる
+function renderNew(r, old) {
+  app.append(h('button', { cls:'back', onclick: () => old ? go('detail', old.id) : go('list') }, old ? '← 直さずに戻る' : '← 一覧へ'));
   const defs = r.type === 'edit'
     ? [['title','タイトル','text','16本目 本編カット'], ['urls','素材のURL（1行に1つ）','urls',''], ['due','納期','date'], ['note','注意点','area','']]
     : [['title','案件名','text','化粧品PR'], ['dmDate','DMが来た日','date'], ['detail','案件の内容','area',''], ['orientUrl','オリエンシートのURL','urls',''],
        ['jiconteDue','字コンテの納期','date'], ['videoDue','動画の納期','date'], ['deadline','デッドライン','date'], ['memo','メモ','area','']];
   const inputs = {};
-  const card = h('div', { cls:'card' }, h('div', { cls:'title' }, r.type === 'edit' ? r.name + 'に編集を頼む' : '案件を送る'));
+  const card = h('div', { cls:'card' }, h('div', { cls:'title' }, old ? '案件の中身を直す' : r.type === 'edit' ? r.name + 'に編集を頼む' : '案件を送る'));
   defs.forEach(([k, label, type, ph]) => {
     const el = type === 'area' || type === 'urls' ? h('textarea', { placeholder: ph || '', style: type === 'urls' ? 'min-height:60px' : null })
       : h('input', { type, placeholder: ph || '' });
+    if (old) el.value = old[k] || '';
     inputs[k] = el;
     card.append(h('label', {}, label), el);
     if (k === 'urls') card.append(uploadBox('irai', url => { el.value = (el.value.trim() ? el.value.trim() + '\n' : '') + url; }));
@@ -493,8 +499,9 @@ function renderNew(r) {
     if (!data.title) { err.textContent = (r.type === 'edit' ? 'タイトル' : '案件名') + 'を入れてください'; return; }
     const bad = badUrls(data.urls || '') || badUrls(data.orientUrl || '');
     if (bad) { err.textContent = bad; return; }
-    save(() => call('apiCreate', S.room, data), err, true);
-  } }, '送る')), err);
+    if (old) save(() => call('apiEdit', S.room, old.id, data), err, old.id);
+    else save(() => call('apiCreate', S.room, data), err, true);
+  } }, old ? '直して保存' : '送る')), err);
   Object.values(inputs).forEach(el => el.addEventListener('input', () => err.textContent = ''));
   app.append(card);
 }
@@ -525,12 +532,13 @@ function renderSettings() {
 }
 
 // ---- 送る・読みこむ ----
+// back：true なら一覧へ、案件のIDならその案件へ戻る
 async function save(fn, errEl, back) {
   if (S.busy) return; S.busy = true;
   errEl.textContent = '送っています…';
   try {
     const d = await fn(); S.items = d.items; S.replies = d.replies;
-    if (back) go('list'); else render();
+    if (back) back === true ? go('list') : go('detail', back); else render();
   } catch (e) { errEl.textContent = errText(e); }
   S.busy = false;
 }
