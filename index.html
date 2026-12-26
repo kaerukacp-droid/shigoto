@@ -117,6 +117,8 @@ function leftText(d) {
   const n = daysLeft(d); if (n == null) return '';
   return n < 0 ? (-n) + '日すぎ' : n === 0 ? '今日まで' : 'あと' + n + '日';
 }
+// 数字だけなら「100,000円」の形にする。「10万円（税別）」などは書いたまま出す
+function yen(v) { const n = String(v || '').replace(/[,，\s]/g, ''); return /^\d+$/.test(n) ? Number(n).toLocaleString('ja-JP') + '円' : v; }
 function md(d) { return d ? d.slice(5).replace('-', '/') : '—'; }
 // えまさんの案件：期限は3つ。それぞれ、いつきが「完了」を付けられる（2026-12-18 いつき）
 const DUES = [['jiconteDue','字コンテ'], ['videoDue','動画'], ['deadline','デッドライン']];
@@ -223,7 +225,7 @@ function renderDetail(r) {
   const parts = r.type === 'edit'
     ? [f('納期', it.due && (it.due + '（' + leftText(it.due) + '）')), fu('素材', it.urls, onGetMaterial), f('注意点', it.note), fu('仕上がり', it.doneUrl)]
     : [f('DMが来た日', it.dmDate), f('案件の内容', it.detail), fu('オリエンシート', it.orientUrl),
-       f('メモ', it.memo)];
+       f('報酬金額', yen(it.reward)), f('振込予定日', it.payDate), f('メモ', it.memo)];
   parts.filter(Boolean).forEach(p => card.append(p));
   if (canEdit(r, it)) card.append(h('div', { cls:'btns' }, h('button', { onclick: () => go('edit', it.id) }, '✏️ 中身を直す')));
   app.append(card);
@@ -482,7 +484,8 @@ function renderNew(r, old) {
   const defs = r.type === 'edit'
     ? [['title','タイトル','text','16本目 本編カット'], ['urls','素材のURL（1行に1つ）','urls',''], ['due','納期','date'], ['note','注意点','area','']]
     : [['title','案件名','text','化粧品PR'], ['dmDate','DMが来た日','date'], ['detail','案件の内容','area',''], ['orientUrl','オリエンシートのURL','urls',''],
-       ['jiconteDue','字コンテの納期','date'], ['videoDue','動画の納期','date'], ['deadline','デッドライン','date'], ['memo','メモ','area','']];
+       ['jiconteDue','字コンテの納期','date'], ['videoDue','動画の納期','date'], ['deadline','デッドライン','date'],
+       ['reward','報酬金額','text','100,000円（税別）'], ['payDate','振込予定日','date'], ['memo','メモ','area','']];
   const inputs = {};
   const card = h('div', { cls:'card' }, h('div', { cls:'title' }, old ? '案件の中身を直す' : r.type === 'edit' ? r.name + 'に編集を頼む' : '案件を送る'));
   defs.forEach(([k, label, type, ph]) => {
